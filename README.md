@@ -7,6 +7,8 @@
 
 经典黎曼猜想与狄利克雷广义黎曼猜想的 Lean 形式化主仓库由 Lean 社群维护。本书的逐条声明链接对应 Alpöge 原版。[leanprover-community/riemann-hypothesis](https://github.com/leanprover-community/riemann-hypothesis)
 
+Trureturing 已导入 Alpöge 证明的紧凑版。用 `import D5.S3.Zeros.GRH` 可调用 Mathlib 的 `RiemannHypothesis` 和狄利克雷 L 函数的零点定理。[D5 入口](https://github.com/the-omega-institute/trureturing/blob/a19094368d5f93838c5f275a589d5846b7818580/D5/S3/Zeros/GRH.lean) · [冻结声明](https://github.com/the-omega-institute/trureturing/blob/a19094368d5f93838c5f275a589d5846b7818580/Golden/Frozen/state/D5/S3/Zeros/GRH.lean.json)
+
 ## 目录结构
 
 - `books/riemann-hypothesis/zh/`、`en/`：序曲、七章正文与终章（中英双语逐条对齐）
