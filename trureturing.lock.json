@@ -2,8 +2,8 @@
   "schema": "trureturing-books.lock.v1",
   "repo": "the-omega-institute/riemann-hypothesis",
   "branch": "main",
-  "commit": "0bcc9368e418286f6e6fa6ab125539b2675bcac9",
-  "pinned_at": "2026-11-20T20:45:03Z",
+  "commit": "2692ad46c708b7f4e23f322c3d2f14d8d01e9a90",
+  "pinned_at": "2026-12-01T07:01:41Z",
   "declarations": {
     "Development/AutomorphicArithmetic/AutomorphicVarieties/SmallClassNumbers/CorGKOf.UpperTheory.V.SmallClassNumbers.corGK": {
       "module": "Development/AutomorphicArithmetic/AutomorphicVarieties/SmallClassNumbers/CorGKOf",
