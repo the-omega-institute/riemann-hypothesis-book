@@ -3,8 +3,6 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       selection_mode:
@@ -60,11 +58,18 @@ jobs:
   plan:
     name: Plan affected work
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      pages: read
     outputs:
       plan_attempt: ${{ github.run_attempt }}
       plan: ${{ steps.plan.outputs.plan }}
+      pages_url: ${{ steps.pages.outputs.base_url }}
+      release_index: ${{ steps.share-release-index.outputs.artifact-id }}
       trureturing_sha: ${{ steps.lock.outputs.sha }}
+      lock_artifact: ${{ steps.share.outputs.artifact-id }}
       site: ${{ steps.plan.outputs.site }}
       publish: ${{ steps.plan.outputs.publish }}
       validate: ${{ steps.plan.outputs.validate }}
@@ -83,7 +88,7 @@ jobs:
       film_matrix: ${{ steps.plan.outputs.film_matrix }}
     steps:
       - name: Check out the tested tree and complete history
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Select before installing or downloading caches
@@ -97,14 +102,53 @@ jobs:
           SLOW_FRAMES: ${{ inputs.slow_frames }}
         run: python3 tools/ci/plan.py
 
-      - name: Resolve the trureturing branch
+      - name: Resolve one Pages URL for build cache keys
+        if: steps.plan.outputs.build == 'true' || steps.plan.outputs.media == 'true' || steps.plan.outputs.films == 'true'
+        id: pages
+        continue-on-error: true
+        uses: actions/configure-pages@v6
+
+      - name: Resolve the branch lock once for selected jobs
+        if: contains(fromJSON(steps.plan.outputs.plan).tasks.*, true)
         id: lock
         env:
           GH_TOKEN: ${{ github.token }}
           TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
         run: |
-          sha="$(./tbook resolve-lock --branch-head)"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          snapshot="$RUNNER_TEMP/trureturing-lock.json"
+          ./tbook resolve-lock --branch-only > "$snapshot"
+          if [[ -s "$snapshot" ]]; then
+            sha="$(jq -er .commit "$snapshot")"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Share the resolved lock with this run
+        if: steps.lock.outputs.sha != ''
+        id: share
+        uses: actions/upload-artifact@v7
+        with:
+          name: tbook-ci-lock-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trureturing-lock.json
+          if-no-files-found: error
+
+      - name: Prepare one Release cache index for selected builds
+        if: >-
+          steps.plan.outputs.build == 'true' || steps.plan.outputs.media == 'true' ||
+          steps.plan.outputs.films == 'true' || steps.plan.outputs.stills == 'true'
+        id: release-index
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: PYTHONPATH=tools timeout 45s python3 -m tbook.buildcache "$RUNNER_TEMP/release-index.json"
+      - name: Share the Release cache index in this run
+        if: steps.release-index.outcome == 'success'
+        id: share-release-index
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: tbook-ci-release-index-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-index.json
+          if-no-files-found: ignore
+          retention-days: 7
 
   validate:
     name: Validate selected inputs
@@ -116,10 +160,22 @@ jobs:
       TBOOK_TRURETURING_SHA: ${{ needs.plan.outputs.trureturing_sha }}
     steps:
       - name: Check out
-        uses: actions/checkout@v5
-      - uses: ./.github/actions/resolve-lock
-        env:
-          TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
+        uses: actions/checkout@v7
+      - &download-lock
+        name: Download this plan's lock snapshot
+        if: needs.plan.outputs.trureturing_sha != ''
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.plan.outputs.lock_artifact }}
+          path: ${{ runner.temp }}/planned-lock
+          merge-multiple: true
+      - &use-lock
+        name: Use the planned trureturing commit
+        if: needs.plan.outputs.trureturing_sha != ''
+        run: |
+          snapshot="$RUNNER_TEMP/planned-lock/trureturing-lock.json"
+          jq -e --arg sha "$TBOOK_TRURETURING_SHA" '.commit == $sha' "$snapshot" >/dev/null
+          echo "TBOOK_LOCK_SNAPSHOT=$snapshot" >> "$GITHUB_ENV"
 
       - name: Materialize the complete selected plan
         # toJSON escapes string newlines; the quoted here-document keeps data inert.
@@ -148,7 +204,7 @@ jobs:
           github.event_name != 'pull_request' && github.event_name != 'pull_request_target' &&
           (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
           startsWith(github.ref, 'refs/tags/'))
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: .cache/trureturing
           key: trureturing-state-${{ hashFiles('trureturing.lock.json') }}
@@ -181,6 +237,10 @@ jobs:
       - name: Template manifest is up to date
         if: fromJSON(needs.plan.outputs.plan).selections.normal.checks.manifest
         run: ./tbook template manifest --check
+
+      - name: Source layer manifests are up to date
+        if: fromJSON(needs.plan.outputs.plan).selections.normal.layer_manifests[0] != null
+        run: python tools/ci/run.py layer-manifests --plan-file "$RUNNER_TEMP/ci-plan.json"
 
       - name: Visualizations (static validation)
         if: fromJSON(needs.plan.outputs.plan).selections.normal.checks.viz_static
@@ -275,10 +335,9 @@ jobs:
       TBOOK_TRURETURING_SHA: ${{ needs.plan.outputs.trureturing_sha }}
     steps:
       - name: Check out
-        uses: actions/checkout@v5
-      - uses: ./.github/actions/resolve-lock
-        env:
-          TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
+        uses: actions/checkout@v7
+      - *download-lock
+      - *use-lock
       - name: Materialize the selected plan and browser shard
         run: |
           cat <<'TBOOK_PLAN_JSON' > "$RUNNER_TEMP/ci-plan.json"
@@ -315,10 +374,9 @@ jobs:
       TBOOK_TRURETURING_SHA: ${{ needs.plan.outputs.trureturing_sha }}
     steps:
       - name: Check out
-        uses: actions/checkout@v5
-      - uses: ./.github/actions/resolve-lock
-        env:
-          TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
+        uses: actions/checkout@v7
+      - *download-lock
+      - *use-lock
       - name: Set up capture tools
         uses: ./.github/actions/setup
         with:
@@ -330,9 +388,19 @@ jobs:
         with:
           mode: restore
           scope: images
+      - &download-release-index
+        name: Download this plan's Release cache index
+        if: needs.plan.outputs.release_index != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.plan.outputs.release_index }}
+          path: ${{ runner.temp }}/release-cache
+          merge-multiple: true
       - name: Prepare selected images
         env:
           TBOOK_CACHE_REMOTE: '1'
+          TBOOK_CI_RELEASE_INDEX: ${{ runner.temp }}/release-cache/release-index.json
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           cat <<'TBOOK_IMAGES_JSON' > "$RUNNER_TEMP/images.json"
@@ -340,7 +408,7 @@ jobs:
           TBOOK_IMAGES_JSON
           python3 tools/ci/stills.py --items-file "$RUNNER_TEMP/images.json" --out "$RUNNER_TEMP/prepared-images"
       - name: Share complete image entries with every export
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-stills-${{ github.run_attempt }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/prepared-images
@@ -362,16 +430,13 @@ jobs:
     permissions:
       contents: read
       actions: read
-      # actions/configure-pages reads the Pages configuration (private repositories refuse it without this).
-      pages: read
     env:
       TBOOK_TRURETURING_SHA: ${{ needs.plan.outputs.trureturing_sha }}
     steps:
       - name: Check out
-        uses: actions/checkout@v5
-      - uses: ./.github/actions/resolve-lock
-        env:
-          TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
+        uses: actions/checkout@v7
+      - *download-lock
+      - *use-lock
 
       - name: Set up the toolchain
         uses: ./.github/actions/setup
@@ -380,13 +445,6 @@ jobs:
           fonts: 'true'
           mdbook: ${{ matrix.target == 'html' }}
 
-      - name: Configure Pages
-        # The site's address is part of every cache key. Without Pages (not enabled, or not readable) this
-        # step fails, the build uses site.toml's address, and so does pages.yml.
-        id: pages
-        continue-on-error: true
-        uses: actions/configure-pages@v6
-
       - name: Restore reusable export inputs (and use the Pages URL)
         uses: ./.github/actions/build-cache
         with:
@@ -394,11 +452,11 @@ jobs:
           # image inputs and let the builder look up exact unit keys in releases.
           mode: restore
           scope: ${{ matrix.target == 'html' && 'none' || 'images' }}
-          pages-url: ${{ steps.pages.outputs.base_url }}
+          pages-url: ${{ needs.plan.outputs.pages_url }}
 
       - name: Download prepared visualization images
         if: matrix.target != 'html' && needs.plan.outputs.stills == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: tbook-stills-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/prepared-image-shards
@@ -413,9 +471,11 @@ jobs:
         continue-on-error: true
         run: python3 tools/ci/cache_store.py snapshot "$RUNNER_TEMP/build-cache-before.json"
 
+      - *download-release-index
       - name: Build
         env:
           TBOOK_CACHE_REMOTE: '1'
+          TBOOK_CI_RELEASE_INDEX: ${{ runner.temp }}/release-cache/release-index.json
           GITHUB_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.target }}
           BOOKS_JSON: ${{ toJSON(matrix.books) }}
@@ -445,7 +505,7 @@ jobs:
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
           steps.cache-shard.outputs.entries != '' && steps.cache-shard.outputs.entries != '0'
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-build-shard-${{ github.run_attempt }}-build-${{ strategy.job-index }}
           path: ${{ runner.temp }}/build-cache-shard
@@ -456,7 +516,7 @@ jobs:
 
       - name: Upload downloads (PDF, EPUB)
         if: matrix.target != 'html'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: books-dist-${{ matrix.name }}
           path: build/dist
@@ -465,7 +525,7 @@ jobs:
 
       - name: Upload HTML
         if: matrix.target == 'html'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: books-html-${{ matrix.name }}
           path: build/html
@@ -485,10 +545,9 @@ jobs:
       TBOOK_TRURETURING_SHA: ${{ needs.plan.outputs.trureturing_sha }}
     steps:
       - name: Check out
-        uses: actions/checkout@v5
-      - uses: ./.github/actions/resolve-lock
-        env:
-          TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
+        uses: actions/checkout@v7
+      - *download-lock
+      - *use-lock
 
       - name: Set up the toolchain
         uses: ./.github/actions/setup
@@ -504,7 +563,7 @@ jobs:
 
       - name: Upload exact browser results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-viz-${{ needs.plan.outputs.plan_attempt }}-normal-${{ matrix.batch }}
           overwrite: true
@@ -525,10 +584,9 @@ jobs:
       TBOOK_TRURETURING_SHA: ${{ needs.plan.outputs.trureturing_sha }}
     steps:
       - name: Check out
-        uses: actions/checkout@v5
-      - uses: ./.github/actions/resolve-lock
-        env:
-          TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
+        uses: actions/checkout@v7
+      - *download-lock
+      - *use-lock
 
       - name: Set up the toolchain
         uses: ./.github/actions/setup
@@ -544,7 +602,7 @@ jobs:
 
       - name: Upload exact slow browser results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-viz-${{ needs.plan.outputs.plan_attempt }}-slow-${{ matrix.batch }}
           overwrite: true
@@ -561,15 +619,13 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pages: read
     env:
       TBOOK_TRURETURING_SHA: ${{ needs.plan.outputs.trureturing_sha }}
     steps:
       - name: Check out
-        uses: actions/checkout@v5
-      - uses: ./.github/actions/resolve-lock
-        env:
-          TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
+        uses: actions/checkout@v7
+      - *download-lock
+      - *use-lock
 
       - name: Materialize the complete selected plan
         # toJSON escapes string newlines; the quoted here-document keeps data inert.
@@ -586,17 +642,12 @@ jobs:
           fonts: 'false'
           mdbook: 'false'
 
-      - name: Configure Pages
-        id: pages
-        continue-on-error: true
-        uses: actions/configure-pages@v6
-
       - name: Use the Pages URL for slide links and cache keys
         uses: ./.github/actions/build-cache
         with:
           mode: restore
           scope: none
-          pages-url: ${{ steps.pages.outputs.base_url }}
+          pages-url: ${{ needs.plan.outputs.pages_url }}
 
       - name: Snapshot restored build-cache entries
         if: >-
@@ -605,9 +656,11 @@ jobs:
         continue-on-error: true
         run: python3 tools/ci/cache_store.py snapshot "$RUNNER_TEMP/build-cache-before.json"
 
+      - *download-release-index
       - name: Build slides (HTML, browser checks, optional PDF)
         env:
           TBOOK_CACHE_REMOTE: '1'
+          TBOOK_CI_RELEASE_INDEX: ${{ runner.temp }}/release-cache/release-index.json
           GITHUB_TOKEN: ${{ github.token }}
         run: python tools/ci/run.py slides --plan-file "$RUNNER_TEMP/ci-plan.json"
 
@@ -625,7 +678,7 @@ jobs:
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
           steps.cache-shard.outputs.entries != '' && steps.cache-shard.outputs.entries != '0'
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-build-shard-${{ github.run_attempt }}-slides
           path: ${{ runner.temp }}/build-cache-shard
@@ -644,7 +697,7 @@ jobs:
 
       - name: Upload slide PDFs
         if: steps.slide-pdfs.outputs.available == 'true'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: slides-pdf
           path: build/slides/*/*.pdf
@@ -661,7 +714,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pages: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.film_matrix) }}
@@ -669,10 +721,9 @@ jobs:
       TBOOK_TRURETURING_SHA: ${{ needs.plan.outputs.trureturing_sha }}
     steps:
       - name: Check out
-        uses: actions/checkout@v5
-      - uses: ./.github/actions/resolve-lock
-        env:
-          TRURETURING_TOKEN: ${{ secrets.TRURETURING_TOKEN }}
+        uses: actions/checkout@v7
+      - *download-lock
+      - *use-lock
 
       - name: Set up the toolchain
         uses: ./.github/actions/setup
@@ -682,17 +733,12 @@ jobs:
           mdbook: 'false'
           films: 'true'
 
-      - name: Configure Pages
-        id: pages
-        continue-on-error: true
-        uses: actions/configure-pages@v6
-
       - name: Restore the build cache (and use the Pages URL)
         uses: ./.github/actions/build-cache
         with:
           mode: restore
           scope: films
-          pages-url: ${{ steps.pages.outputs.base_url }}
+          pages-url: ${{ needs.plan.outputs.pages_url }}
 
       - name: Snapshot restored build-cache entries
         if: >-
@@ -701,9 +747,11 @@ jobs:
         continue-on-error: true
         run: python3 tools/ci/cache_store.py snapshot "$RUNNER_TEMP/build-cache-before.json"
 
+      - *download-release-index
       - name: Build film shard
         env:
           TBOOK_CACHE_REMOTE: '1'
+          TBOOK_CI_RELEASE_INDEX: ${{ runner.temp }}/release-cache/release-index.json
           GITHUB_TOKEN: ${{ github.token }}
           TBOOK_FILMS: require
           CI_ITEMS: ${{ toJSON(matrix.items) }}
@@ -725,7 +773,7 @@ jobs:
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
           steps.cache-shard.outputs.entries != '' && steps.cache-shard.outputs.entries != '0'
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-build-shard-${{ github.run_attempt }}-films-${{ strategy.job-index }}
           path: ${{ runner.temp }}/build-cache-shard
@@ -742,10 +790,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
       - name: Download current browser execution reports
         if: needs.plan.outputs.viz == 'true' || needs.plan.outputs.viz_slow == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: tbook-viz-${{ needs.plan.outputs.plan_attempt }}-*
           path: viz-reports
@@ -759,7 +807,7 @@ jobs:
           python3 tools/ci/plan.py --verify --needs-file "$RUNNER_TEMP/ci-needs.json"
       - name: Record successful normal coverage
         if: needs.plan.outputs.publish == 'true' && contains(fromJSON(needs.plan.outputs.plan).profiles, 'normal')
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-coverage-normal
           path: coverage/normal.json
@@ -768,7 +816,7 @@ jobs:
           overwrite: true
       - name: Record successful slow coverage
         if: needs.plan.outputs.publish == 'true' && contains(fromJSON(needs.plan.outputs.plan).profiles, 'slow')
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-coverage-slow
           path: coverage/slow.json
@@ -777,7 +825,7 @@ jobs:
           overwrite: true
       - name: Record successful film responsibility coverage
         if: needs.plan.outputs.publish == 'true' && fromJSON(needs.plan.outputs.plan).coverage.films != null
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-coverage-films
           path: coverage/films.json
@@ -806,7 +854,7 @@ jobs:
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
           (needs.plan.outputs.build == 'true' || needs.plan.outputs.media == 'true' || needs.plan.outputs.films == 'true')
         continue-on-error: true
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: tbook-build-shard-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/build-cache-shards
@@ -816,7 +864,7 @@ jobs:
           steps.verified.outcome == 'success' && needs.plan.outputs.stills == 'true' &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: tbook-stills-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/build-cache-shards
@@ -852,7 +900,7 @@ jobs:
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
           steps.cache-merge.outputs.entries != '' && steps.cache-merge.outputs.entries != '0'
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-build-store
           path: .cache/artifacts
@@ -877,7 +925,7 @@ jobs:
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
           steps.cache-merge.outputs.entries != '' && steps.cache-merge.outputs.entries != '0'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-film-store
           path: .cache/artifacts/films
@@ -899,7 +947,7 @@ jobs:
           steps.verified.outcome == 'success' && needs.plan.outputs.stills == 'true' &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: tbook-image-store
           path: .cache/artifacts/viz-stills

@@ -37,6 +37,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -665,6 +666,32 @@ def github_api(path: str, timeout: float = 30.0) -> tuple[int, object, str]:
     return code, None, err
 
 
+def _rate_limited_ancestry(repo: str, branch: str, commit: str, detail: str) -> Ancestry:
+    """Prove reachability over Git transport when the API quota is exhausted."""
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo) or not SHA_RE.fullmatch(commit):
+        return Ancestry(None, detail)
+    with tempfile.TemporaryDirectory(prefix="tbook-ancestry-") as checkout:
+        git = ["git", "-C", checkout, "-c", "credential.helper="]
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        branch_ref = f"refs/heads/{branch}"
+        upstream = "refs/heads/trureturing-ancestry"
+        try:
+            subprocess.run([*git, "init", "--quiet", "--bare", "--template="],
+                           env=env, capture_output=True, timeout=5, check=True)
+            subprocess.run([*git, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+                            "--filter=tree:0", "--depth=128", f"https://github.com/{repo}.git",
+                            f"{branch_ref}:{upstream}"],
+                           env=env, capture_output=True, timeout=45, check=True)
+            result = subprocess.run([*git, "merge-base", "--is-ancestor", commit, upstream],
+                                    env=env, capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return Ancestry(None, f"{detail}; Git branch fetch unavailable")
+    if result.returncode == 0:
+        return Ancestry(True, f"Git transport: {commit[:12]} is an ancestor of {repo}@{branch}")
+    # Shallow history can prove reachability, but it cannot rule it out.
+    return Ancestry(None, f"{detail}; shallow Git history did not establish reachability")
+
+
 def github_branch_contains(repo: str, branch: str, commit: str) -> Ancestry:
     """Ancestry from GitHub's API: the branch's head commit, then the compare API.
 
@@ -677,6 +704,7 @@ def github_branch_contains(repo: str, branch: str, commit: str) -> Ancestry:
     answer for another branch (GitHub redirects a renamed branch to its new name). ``compare``:
     ``behind`` or ``identical`` means the branch contains the commit (and the answer is small: no
     commits, no files); ``ahead`` or ``diverged`` means the commit has history the branch does not.
+    An explicit rate limit triggers a shallow Git fetch of the exact branch as a positive-only fallback.
     """
     what = f"GitHub branch {branch!r}"
     problem = branch_problem(branch, commit)
@@ -685,6 +713,8 @@ def github_branch_contains(repo: str, branch: str, commit: str) -> Ancestry:
     missing = f"GitHub: {repo} has no branch {branch!r}"
     fix = "; [trureturing] branch in site.toml must name an existing branch (default dev)"
     code, data, err = github_api(f"repos/{repo}/branches/{urllib.parse.quote(branch, safe='/')}")
+    if code == 429 or (code == 403 and "rate limit" in err.lower()):
+        return _rate_limited_ancestry(repo, branch, commit, f"{what}: {err}")
     if code == 404:
         if github_api(f"repos/{repo}")[0] == 200:
             return Ancestry(False, missing + fix, no_branch=True)
@@ -699,6 +729,8 @@ def github_branch_contains(repo: str, branch: str, commit: str) -> Ancestry:
                         no_branch=True)
     what = f"GitHub compare {head[:12]} (head of {branch})...{commit[:12]}"
     code, data, err = github_api(f"repos/{repo}/compare/{head}...{commit}")
+    if code == 429 or (code == 403 and "rate limit" in err.lower()):
+        return _rate_limited_ancestry(repo, branch, commit, f"{what}: {err}")
     if code == 200 and isinstance(data, dict):
         status = data.get("status")
         if status in ("behind", "identical"):
@@ -714,6 +746,17 @@ def github_branch_contains(repo: str, branch: str, commit: str) -> Ancestry:
 # --------------------------------------------------------------------------- resolution
 
 
+def frozen_axioms(row: dict, gid: str) -> list[str] | None:
+    """A14.2 records the measured standard-axiom closure. An omitted field gives only the allowed upper bound."""
+    if "axioms" not in row:
+        return None
+    values = row["axioms"]
+    if (not isinstance(values, list) or any(v not in STD_AXIOMS for v in values)
+            or values != sorted(set(values))):
+        raise LeanError(f"{gid}: frozen axioms must be a sorted, unique subset of {STD_AXIOMS}")
+    return values
+
+
 @dataclass
 class Resolution:
     gid: str
@@ -723,11 +766,18 @@ class Resolution:
     statement_id: str  # frozen module digest or normalized source signature digest
     line: int = 0  # line of the declaration in the .lean source (0 = unknown)
     signature: str = ""  # declaration header up to ':=' (best effort, informational)
+    axioms: list[str] | None = None
+
+    @property
+    def axiom_status(self) -> str:
+        if self.axioms is None:
+            return "unknown"
+        return "depends" if self.axioms else "free"
 
     def to_lock(self) -> dict:
         d = asdict(self)
         d.pop("gid")
-        return d
+        return {key: value for key, value in d.items() if value is not None}
 
 
 def resolve(ledger: Ledger, commit: str, gid_text: str) -> Resolution:
@@ -742,21 +792,22 @@ def resolve(ledger: Ledger, commit: str, gid_text: str) -> Resolution:
             f"(no {gid.state_path}); only kernel-verified, frozen declarations may be cited"
         )
     want = gid.parts
-    matches: list[tuple[str, str]] = []
+    matches: list[tuple[str, dict]] = []
     for decl in state.get("declarations", []):
         comps = parse_name_key(decl["declaration_name_key"])
         if is_private(comps):
             continue
         if len(comps) >= len(want) and [str(c) for c in comps[-len(want):]] == want:
-            matches.append((name_to_str(comps), decl.get("kind", "")))
+            matches.append((name_to_str(comps), decl))
     if not matches:
         raise LeanError(f"{gid.text}: no frozen declaration named {gid.name!r} in {gid.state_path} at {commit[:12]}")
     if len(matches) > 1:
         names = ", ".join(m[0] for m in matches)
         raise LeanError(f"{gid.text}: ambiguous, matches {names}; write a longer name suffix")
-    full, kind = matches[0]
-    return Resolution(gid=gid.text, module=gid.module, name=full, kind=kind,
-                      statement_id=str(state.get("statement_id", "")))
+    full, row = matches[0]
+    return Resolution(gid=gid.text, module=gid.module, name=full, kind=row.get("kind", ""),
+                      statement_id=str(state.get("statement_id", "")),
+                      axioms=frozen_axioms(row, gid.text))
 
 
 DECL_KINDS = {
@@ -1048,7 +1099,8 @@ class Lock:
             return None
         return Resolution(gid=gid, module=d["module"], name=d["name"], kind=d["kind"],
                           statement_id=d.get("statement_id", ""), line=int(d.get("line", 0) or 0),
-                          signature=d.get("signature", ""))
+                          signature=d.get("signature", ""),
+                          axioms=frozen_axioms(d, gid) if self.mode == "frozen-state" else None)
 
     # Links ------------------------------------------------------------------
     def blob(self, path: str, line: int = 0) -> str:

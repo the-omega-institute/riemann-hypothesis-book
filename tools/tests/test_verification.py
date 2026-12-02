@@ -300,6 +300,27 @@ class LedgerAncestryTests(unittest.TestCase):
         lean.Ledger(TRU).branch_contains(OLD_COMMIT, "dev")
         self.assertIsNone(gh.requests[0].get_header("Authorization"))
 
+    def test_rate_limited_api_accepts_only_proven_git_ancestors(self):
+        h = self.h
+        url_config = f"url.{h.dir.as_uri()}.insteadOf"
+        git(h.dir, "config", "uploadpack.allowFilter", "true")
+        limit = (403, None, "HTTP 403 API rate limit exceeded for installation")
+        with mock.patch.dict(os.environ, {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": url_config,
+            "GIT_CONFIG_VALUE_0": UPSTREAM,
+        }):
+            with mock.patch.object(lean, "github_api", return_value=limit):
+                yes = lean.github_branch_contains(TRU, "dev", h.a)
+                self.assertIs(yes.on_branch, True)
+                self.assertIn("Git transport", yes.detail)
+                unknown = lean.github_branch_contains(TRU, "dev", h.c)
+                self.assertIsNone(unknown.on_branch)
+                self.assertIn("rate limit", unknown.detail)
+            branch = (200, {"name": "dev", "commit": {"sha": h.b}}, "")
+            with mock.patch.object(lean, "github_api", side_effect=[branch, limit]):
+                self.assertIs(lean.github_branch_contains(TRU, "dev", h.a).on_branch, True)
+
     def test_github_overrides_a_stale_checkout_and_a_checkout_no_stands_alone(self):
         h = self.h
         git(h.dir, "update-ref", "refs/remotes/origin/dev", h.a)  # stale: dev has moved to B since the last fetch
@@ -743,6 +764,19 @@ class SummaryParityTests(unittest.TestCase):
 
 
 class LockCheckTests(unittest.TestCase):
+    def test_stale_axiom_measurement_with_same_statement_pin(self):
+        with CoreRepo() as repo:
+            book = repo.book()
+            lock = make_lock()
+            lock.declarations[GID_INT]["axioms"] = []
+            live = FakeLedger()
+            live.states[lock.declarations[GID_INT]["module"]]["declarations"][1]["axioms"] = ["propext"]
+            with mock.patch.object(lean, "Ledger", return_value=live):
+                issues = []
+                check.check_lean({"demo": model.load_book_models(book)}, lock, config.load_site(), issues,
+                                 offline=True)
+            self.assertTrue(any("lock says axioms=[]" in i.message for i in issues))
+
     def test_book_filter_counts_other_books_citations(self):
         with CoreRepo() as repo:
             demo = repo.book()
@@ -1022,7 +1056,7 @@ class PullRequestCacheTests(unittest.TestCase):
                      dict(event="push", ref="refs/heads/feature"),
                      dict(event="workflow_dispatch", ref="refs/heads/feature")]
         runs = {"ci.yml": trusted[:4],
-                "pages.yml": [trusted[1], dict(event="workflow_run", ref="refs/heads/main")],
+                "pages.yml": [trusted[0], trusted[1], dict(event="schedule", ref="refs/heads/main")],
                 "release.yml": trusted[2:4],
                 "trureturing-bump.yml": [trusted[1], trusted[4]]}
         for name, ok in runs.items():
@@ -1114,9 +1148,8 @@ class PullRequestCacheTests(unittest.TestCase):
         actions/cache steps are skipped, and no setup-* action caches anything but npm. A workflow runs in them
         when one triggers it, or when a workflow that one triggers calls it; and every workflow that can be called
         (workflow_call) is checked too, since a books repository may call it from its own pull-request workflow
-        (lean-verify.yml's Lake and pip caches, re-review 4, item 1). So are the composite actions these workflows
-        use (.github/actions/setup, .github/actions/build-cache, .github/actions/resolve-lock), for every
-        value of their inputs."""
+        (lean-verify.yml's Lake and pip caches, re-review 4, item 1). The check also covers the local composite
+        actions these workflows use, for every value of their inputs."""
         pr_events = set(PR_EVENTS)
         texts = {wf.name: wf.read_text(encoding="utf-8") for wf in self.WORKFLOWS.glob("*.yml")}
         todo = []
@@ -1156,7 +1189,7 @@ class PullRequestCacheTests(unittest.TestCase):
                     self.assertRegex(step, r"(?m)^\s+cache:\s*npm\s*$", name)
         self.assertIn("lean-verify.yml", seen)
         self.assertGreater(caches, 0, "ci.yml's .cache/trureturing step was examined")
-        self.assertEqual(actions, {"setup", "build-cache", "resolve-lock"})
+        self.assertEqual(actions, {"setup", "build-cache", "resolve-lock", "harness-tools"})
         action_caches = 0
         for action in sorted(actions):
             for step in action_steps(action):
@@ -1355,7 +1388,7 @@ class BuildCacheWorkflowTests(unittest.TestCase):
         pages.yml saves after building; CI saves only after the successful aggregate merges shards."""
         jobs = self.building_jobs()
         self.assertEqual(set(jobs), {("ci.yml", "build"), ("ci.yml", "media"), ("ci.yml", "films"), ("pages.yml", "build"),
-                                     ("release.yml", "build"), ("template-release.yml", "site")})
+                                     ("release.yml", "films"), ("release.yml", "build"), ("template-release.yml", "site")})
         for (wf, job), steps in jobs.items():
             where = f"{wf}, job {job}"
             builds = [i for i, s in enumerate(steps) if re.search(r"^(?:\./tbook build\b|python tools/ci/films.py\b|python tools/ci/run.py slides(?:\s|$))", s.get("run", ""), re.M)]
@@ -1365,11 +1398,20 @@ class BuildCacheWorkflowTests(unittest.TestCase):
             self.assertEqual(len(restores), 1, where)
             self.assertLess(restores[0], builds[0], where)
             pages = [i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/configure-pages@")]
-            self.assertEqual(len(pages), 1, where)
-            self.assertEqual(steps[pages[0]].get("id"), "pages", where)
-            self.assertLess(pages[0], restores[0], where)
-            self.assertEqual(steps[restores[0]]["with"].get("pages-url"), "${{ steps.pages.outputs.base_url }}", where)
-            if wf != "pages.yml":  # pages.yml asks only when its probe found Pages enabled
+            if wf == "pages.yml":
+                self.assertEqual(pages, [], where)
+                self.assertEqual(steps[restores[0]]["with"].get("pages-url"),
+                                 "${{ needs.probe.outputs.base_url }}", where)
+            elif wf == "ci.yml":
+                self.assertEqual(pages, [], where)
+                self.assertEqual(steps[restores[0]]["with"].get("pages-url"),
+                                 "${{ needs.plan.outputs.pages_url }}", where)
+            else:
+                self.assertEqual(len(pages), 1, where)
+                self.assertEqual(steps[pages[0]].get("id"), "pages", where)
+                self.assertLess(pages[0], restores[0], where)
+                self.assertEqual(steps[restores[0]]["with"].get("pages-url"),
+                                 "${{ steps.pages.outputs.base_url }}", where)
                 self.assertEqual(steps[pages[0]].get("continue-on-error"), "true", where)
             films, film_if = False, ""
             for i in builds:
@@ -1501,7 +1543,7 @@ class BuildCacheWorkflowTests(unittest.TestCase):
         """The workflow that saves the store and renders films for it runs one run at a time; a later run
         restores what the earlier one saved instead of rendering the same film again."""
         text = (self.WORKFLOWS / "pages.yml").read_text(encoding="utf-8")
-        self.assertRegex(text, r"(?ms)^concurrency:\n  group: >-\n.*?\|\| 'pages' }}\n  cancel-in-progress: false$")
+        self.assertRegex(text, r"(?m)^concurrency:\n  group: pages\n  cancel-in-progress: false$")
 
     def publish_step(self, workflow: str) -> dict:
         steps = workflow_jobs(self.WORKFLOWS / workflow)["publish"]

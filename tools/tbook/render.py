@@ -135,7 +135,7 @@ def lean_view(gid: str, lock: lean.Lock | None) -> dict:
     """What the book shows for ``gid``. Links only when the lock resolves it (``resolved``):
     an unresolved GID is shown as text, never as a link that suggests the declaration exists."""
     view = {"gid": gid, "name": "", "kind": "", "url": "", "state_url": "", "blueprint_url": "",
-            "line": 0, "signature": "", "statement_id": "", "resolved": False}
+            "line": 0, "signature": "", "statement_id": "", "resolved": False, "axiom_status": ""}
     try:
         g = lean.parse_gid(gid, mode=lock.mode if lock else "frozen-state")
     except lean.LeanError:
@@ -150,19 +150,35 @@ def lean_view(gid: str, lock: lean.Lock | None) -> dict:
     if res:
         view.update(name=res.name, kind=res.kind, line=res.line, signature=res.signature,
                     statement_id=res.statement_id, resolved=True,
+                    axiom_status=res.axiom_status if lock.mode == "frozen-state" else "",
                     url=lock.source_url(gid), state_url=lock.state_url(gid),
                     blueprint_url=lock.blueprint_url(gid))
     return view
 
 
 def lean_verified(views: list[dict]) -> bool:
-    """True when every cited declaration resolves in the lock to a Lean theorem (the green badge)."""
+    """True when every cited declaration resolves in the lock to a Lean theorem."""
     return bool(views) and all(v["resolved"] and v["kind"] in lean.FORMAL_KINDS for v in views)
 
 
+def _axiom_status(views: list[dict]) -> str:
+    statuses = {v["axiom_status"] for v in views}
+    if "depends" in statuses:
+        return "depends"
+    return "free" if statuses == {"free"} else "unknown"
+
+
+def env_axiom_status(env: Env, lock: lean.Lock | None) -> str | None:
+    """Classify an environment's Lean badge. None means it has no verified Lean badge."""
+    if env.kind not in FORMAL or env.status != "lean":
+        return None
+    views = [lean_view(g, lock) for g in env.lean]
+    return _axiom_status(views) if lean_verified(views) else None
+
+
 def env_verified(env: Env, lock: lean.Lock | None) -> bool:
-    """A formal environment the build shows as LEAN ✓: its citations pass :func:`lean_verified`."""
-    return env.kind in FORMAL and env.status == "lean" and lean_verified([lean_view(g, lock) for g in env.lean])
+    """A formal environment the build shows as LEAN ✓."""
+    return env_axiom_status(env, lock) is not None
 
 
 def verified_envs(envs: list[Env], lock: lean.Lock | None) -> list[Env]:
@@ -238,6 +254,7 @@ def env_view(env: Env, ctx: RenderContext) -> dict:
     status = env.status
     leans = [lean_view(g, ctx.lock) for g in env.lean] if status != "written-proof" else []
     unverified = False
+    axiom_free = False
     if status == "written-proof":
         badge, badge_title = config.s(lang, "badge.written_proof"), config.s(lang, "badge.written_proof_title")
     elif env.kind in FORMAL:
@@ -245,6 +262,10 @@ def env_view(env: Env, ctx: RenderContext) -> dict:
             badge = config.s(lang, "badge.lean")
             title_key = "badge.lean_source_title" if ctx.lock and ctx.lock.mode == "lean-source" else "badge.lean_title"
             badge_title = config.s(lang, title_key)
+            axiom_status = _axiom_status(leans)
+            axiom_free = axiom_status == "free"
+            if axiom_status != "unknown":
+                badge += " · " + config.s(lang, "frozen." + axiom_status)
         else:
             # The build never claims what the lock cannot back: red UNVERIFIED, as the slides do.
             unverified = True
@@ -266,6 +287,7 @@ def env_view(env: Env, ctx: RenderContext) -> dict:
         "title_text": title,  # plain text
         "status": status,
         "unverified": unverified,
+        "axiom_free": axiom_free,
         "badge": badge,
         "badge_title": badge_title,
         "badge_url": badge_url,
@@ -449,7 +471,11 @@ def esc(text: str) -> str:
 
 def mdbook_env(env: Env, view: dict, inner: str) -> str:
     """HTML wrapper understood by theme/mdbook/tr-book.css (blank lines keep Markdown inside)."""
-    classes = f"tr-env tr-{env.kind} tr-status-{view['status']}" + (" tr-unverified" if view.get("unverified") else "")
+    classes = f"tr-env tr-{env.kind} tr-status-{view['status']}"
+    if view["unverified"]:
+        classes += " tr-unverified"
+    if view["axiom_free"]:
+        classes += " tr-axiom-free"
     head = [f'<span class="tr-env-label">{esc(view["ref_text"])}</span>']
     if env.kind == "proof":
         head = [f'<span class="tr-env-label">{esc(view["label"])}</span>']
@@ -555,8 +581,10 @@ def pandoc_env(env: Env, view: dict, inner: str) -> str:
         kv["tr-badge-title"] = view["badge_title"]
         if view.get("badge_url"):
             kv["tr-badge-url"] = view["badge_url"]
-    if view.get("unverified"):
+    if view["unverified"]:
         kv["tr-unverified"] = "1"
+    if view["axiom_free"]:
+        kv["tr-axiom-free"] = "1"
     if view["lean"]:
         kv["tr-lean"] = " ".join(lv["gid"] for lv in view["lean"])
         kv["tr-lean-name"] = " ".join(lv["name"] or lv["gid"] for lv in view["lean"])

@@ -9,12 +9,13 @@
 3. **一次编写，多端导出。** 同一份 Markdown 生成 HTML（mdBook）、PDF（Typst，屏幕版与印刷版）、EPUB 3（Apple Books）。编号、标签、徽章与 Lean 链接由 `tools/tbook/render.py` 统一计算，各端一致。
 4. **多语言，默认中文与英文。** 每本书有若干语言版本（edition），第一个为权威版本；`./tbook check` 要求各版本的章节文件、环境序列（种类、id、Lean 引用、证据状态、证明关联与来源字段）逐条一致。
 5. **配色单一来源。** 赛博朋克配色只在 `theme/tokens.json` 定义，`./tbook theme` 派生出各端使用的 CSS / Typst / JS（幻灯片的打印背景图由 Chromium 按派生的 CSS 渲染，见 §2 的 `slides/`）。绿色只留给 Lean 已验证，琥珀色只留给“现在/当前选择”，红色标开放问题。
-6. **模板可升级。** `template.toml` 列出模板托管的路径；下游只改自己的路径（`books/`、`site.toml`、`trureturing.lock.json`、`i18n/`、`PROJECT.md`、`README.md`）。`./tbook template update` 把托管路径同步到模板的新版本。
+6. **模板可升级。** `template.toml` 列出模板托管的路径；下游只改自己的路径（`books/`、`site.toml`、`trureturing.lock.json`、`static/`、`i18n/`、`PROJECT.md`、`README.md`）。`./tbook template update` 把托管路径同步到模板的新版本。
 
 ## 2. 目录
 
 ```
 site.toml                 站点配置（下游所有）
+static/                   可选的静态页面与资源（下游所有，见 §6）
 trureturing.lock.json     所钉的 trureturing 提交与已解析的声明（由 ./tbook pin 生成，本地使用、不提交）
 template.toml             模板版本与托管路径（模板所有）
 template-manifest.json    托管文件清单与 sha256（模板发布时生成，用于检测下游本地改动）
@@ -60,6 +61,7 @@ skills/                   内置 agent skills（.claude/skills → ../skills）
 | `[site.title]`、`[site.tagline]` | 站名与标语，每种语言一行 |
 | `[site] logo`、`[site] branch` | 可选：站点品牌（§6）；“建议修改”链接指向的分支（§5） |
 | `[site] pdf_release_only` | 设为 `true` 后随 Release 导出并发布 PDF。Pages 使用已发布的附件链接。默认关闭 |
+| `[site] epub_release_only` | 设为 `true` 后随 Release 导出并发布 EPUB。Pages 使用已发布的附件链接。默认关闭 |
 | `[trureturing] repo`、`branch` | 形式化仓库；`./tbook pin` 跟随、`./tbook check` 核对的分支（默认 `dev`） |
 | `[books] order` | 书库首页的顺序；未列出的书按目录名排在后面 |
 | `[books] hide` | 隐藏的书：glob 模式的列表，默认 `[]`（不隐藏）；书库用 `["example-*"]` 隐藏模板附带的示例书 |
@@ -175,6 +177,7 @@ skills/                   内置 agent skills（.claude/skills → ../skills）
 7. 媒体：`tbook.viz/film/slides/figure.check(book)` 与 `check_ref(book, src)`。静态图：脚本不能运行、本地生成的 `figures/<name>.<lang>.svg` 与脚本现在画出的不一致或缺失（错误，`./tbook fig build`）；没有脚本的 `figures/*.svg`、没有任何章节引用的图（`check.check_unused_figures`）（警告）；`.figure` 块没有图注，或图注、图片说明（`![…](x.svg)`）只是编号（`figure.caption_problem`，错误）；`assets/` 下没有被任何语言的章节链接、文件名也不出现在本书幻灯片、视频、可视化源文件中的文件（`check.check_unused_assets`，警告）；各语言版本同一章的图片（`![…](…)`）张数不同（`check.check_image_parity`，警告；图片可以是各语言自己的文件，所以只比张数，`.figure` 块则逐条比对）；用图片语法引用、位于 `assets/`、写死颜色（有 `fill`/`stroke`/`stop-color`/`color` 的色值，却既没有 `ts-`/`tf-` 角色类也没有 `prefers-color-scheme`）的 SVG，以及被两种以上语言的章节共用、含 `<text>` 的 SVG（`check.check_drawn_images`，警告；位图不报）；图在手机上的最小标签：取本地生成的各语言 SVG 中最小的数值 `font-size`（上下标的 `72%` 随所在标签，不另计），乘以 `min(1, 358 / 宽度)`（`WRAP = True` 的分栏图取最宽一栏），低于 10 px（`figure.phone_problem`，默认警告，`[figures] phone_labels` 可升为错误；`./tbook fig build` 同样报出，`./tbook fig list` 列出该值）；两块 `.figure`/`.viz`/`.film`/`.slides` 在同一层只隔着空行或 HTML 注释相邻（`check.check_media_runs`，警告，每一对报在第二块，点名两块的种类、`src`、`preset` 与行号；完整实验室紧跟同一页面的卡时另给隔开的办法）。
 8. 主题：`theme/generated/*` 与 `tokens.json` 同步（`./tbook theme --check`）；幻灯片的打印背景图 `theme/slides/styles/backdrop.jpg` 与 `backdrop.css`、`tokens.css` 同步（`./tbook theme --check` 与 `slides-check` 核对指纹）。
 9. 缓存：`.cache/` 下的文件不得提交入库，`.cache` 本身（例如符号链接）也不得提交（错误；缓存只在本地可信；`git ls-files` 查询字面路径 `.cache`，不解析符号链接）。
+10. 页面行数、主章数量与主章深度上限：可选的 `book.max_page_lines` 与 `book.max_chapters` 须为正整数，`book.max_chapter_depth` 须为非负整数。已配置语言版本目录中的全部 `.md`（含子目录、目录页与孤立页）按 LF/CRLF 源码行计数，空行与无末尾换行的最后一行计入，超过 `max_page_lines` 报错；`./tbook check --page-lines-only` 只执行此离线行数检查。CI 的规划器在缓存覆盖查询和工具安装之前，按实际 PR 合并树第一父提交或 push 事件范围检查变更后的完整 Markdown；书配置变更复查该书，站点配置变更复查所有可见书，无事件基准或显式全量时检查全部可见页面。实现共享 `tbook.page_lines` 的计数与诊断规则，隐藏书籍跳过。配置了 `book.max_chapters` 时，`./tbook check` 对每个语言版本 `SUMMARY.md` 中带章号的顶层主章（`depth == 0` 且 `number` 非空；前言、`[numbering.unnumbered]` 终章／附录与无编号后缀不计入）计数，超限报错；`./tbook new-chapter` 在不带 `--parent` 创建顶层主章时同样拒绝突破该上限，并支持 `--before`／`--after` 显式定位与尾部无编号终章／附录自动避让。配置了 `book.max_chapter_depth` 时，`./tbook check` 检查每个语言版本 `SUMMARY.md` 中编号主章及其后代（`Chapter.numbered` 为真；前言、无编号后缀与 `[numbering.unnumbered]` 终章／附录子树均豁免）的嵌套深度 `depth`，超过上限者在对应行报错；`./tbook new-chapter` 在编号主章下尝试创建超深子页时同样在写入任何文件前拒绝，提示将技术推导树下沉至无编号专题附录。详见 [写作手册](AUTHORING.md#单页行数上限)、[正文流畅与超大技术节下沉附录](AUTHORING.md#正文流畅与超大技术节下沉附录) 与 [新增章节与子节的归位原则](AUTHORING.md#新增章节与子节的归位原则)。
 
 冻结状态片的读取顺序：`$TRURETURING_DIR` 或 `../trureturing` 的 git checkout（`git show <commit>:<path>`）→ `.cache/trureturing/<commit>/` → `https://raw.githubusercontent.com/<repo>/<commit>/<path>`。
 
@@ -292,7 +295,10 @@ store(unit), restore_local(unit), restore_remote(unit, repo), stored(), prune(un
 ## 6. 站点结构（`_site/`）
 
 ```
-index.html                 书库首页（双语切换，书卡片：封面、简介、在线阅读、下载、媒体计数）
+index.html                 书库首页或项目自定义首页
+library/index.html         配置自定义首页时生成的无语言前缀书目
+<lang>/index.html          指定界面语言的书库首页，例如 en/
+<lang>/<slug>/index.html   指定界面语言的书籍主页，例如 en/example-monograph/
 404.html                   自包含的 404 页
 .nojekyll
 assets/                    站点共享样式、tokens.css、site.js、favicon；katex/（KaTeX 样式与 WOFF2 字体，定理标题含公式时才有）
@@ -311,11 +317,29 @@ manifest.json              机器可读清单（schema trureturing-books.site.v1
 
 `manifest.json` 字段：`generated_at`、`site{title,languages,base_url,repo}`、`template{name,version}`、`trureturing{repo,commit,branch}`、`formalization_requests`（按 issue 汇总 DOI/源仓库、定位、书籍/结果及去重计数）、`books[{slug, version, code, title{lang}, editions[{lang,bcp47,primary,html}], landing, verified, open, declarations[], media{viz,films,slides}, files[{path,size,sha256,kind(pdf|epub|cover|slides-pdf),lang,variant}]}]`。设置 `SOURCE_DATE_EPOCH` 可使 `generated_at` 可复现。
 
+完整站点组装会把可选的 `static/` 文件按相对路径复制到 `_site/`，例如 `static/cinema/index.html` 发布为 `_site/cinema/index.html`。宿主也可以在 `site.toml` 中选择自己的文件或已安装模板层的文件。
+
+```toml
+[site]
+homepage = "pages/chrono/home.html"
+stylesheet = "project/site-theme.css"
+
+[site.mounts]
+project = "pages/chrono"
+"docs/guide" = "pages/guide"
+```
+
+`homepage` 是以仓库根目录为基准的 HTML 文件。它原样发布为 `index.html`，其中的链接和资源地址应相对于发布后的站点根目录，例如 `library/` 和 `project/site-theme.css`。无语言前缀的生成书目移到 `library/`，语言书目和书籍落地页仍使用各自原有路径。
+
+`site.mounts` 的键是发布目录，值是仓库中的源目录。构建保留目录内的相对布局，例如 `pages/guide/index.html` 发布为 `docs/guide/index.html`。`stylesheet` 是发布路径，指向挂载目录或 `static/` 提供的 CSS。例如，`static/site-theme.css` 对应 `stylesheet = "site-theme.css"`。生成的书目和书籍落地页在内置样式之后加载该 CSS。自定义 HTML 按自己的链接加载资源。
+
+配置路径使用正斜线分段。文件复制跳过点号开头的文件和目录。显式声明的源路径使用真实文件或目录，复制树中的符号链接只能指向同一源树中的可见内容。构建在清空输出前核对输入及冲突，包括大小写等价路径、挂载重叠、源与输出重叠，以及与书籍、语言目录、`index.html`、`404.html`、`assets/`、`manifest.json`、`.nojekyll` 和启用自定义首页后的 `library/` 冲突。媒体局部构建会刷新配置站点的自定义文件。移除或重命名发布路径后，用完整站点构建清理旧文件。
+
 站点品牌：`site.toml` 可选 `[site] logo = "TRURETURING//BOOKS"`；缺省时用英文站名生成 `FIRST//REST`。
 
-所有站内链接都是相对链接（站点挂在 `/<repo>/` 下）。`./tbook serve` 在同样的子路径下预览（`TBOOK_SERVE_HOST=0.0.0.0` 可供局域网访问）；`./tbook build site --book x` 只装配选定的书；`./tbook build viz|films [--book x]` 只重新发布（选定书的）这些部分，书库首页与 `manifest.json` 仍列出 `_site/` 中已有的全部书；被 `[books] hide` 隐藏的书的 `_site/<slug>/` 在每次站点构建时删除（完整构建本来就先清空 `_site/`），其他内容不动。媒体发布失败时，站点其余部分仍会写出，命令以非零退出。
+所有站内链接都是相对链接（站点挂在 `/<repo>/` 下）。`./tbook serve` 在同样的子路径下预览（`TBOOK_SERVE_HOST=0.0.0.0` 可供局域网访问）；`./tbook build site --book x` 只装配选定的书；`./tbook build viz|films [--book x]` 重新发布所选书籍的对应媒体，书目与 `manifest.json` 列出 `_site/` 中已有的全部书。每次站点构建都会移除被 `[books] hide` 隐藏的书籍产物。媒体发布失败时，站点其余部分仍会写出，命令以非零退出。
 
-mdBook 的 `<lang>/print.html` 不改写 iframe 的 `src` 与 video 的 `poster`；媒体块把相对本书的目标写在 `data-tr-src` / `data-tr-poster`，`site.publish_html` 据此修正。界面语言记在 localStorage 的 `tr-lang`，书库首页、落地页、可视化、视频页与幻灯片共用。
+mdBook 的 `<lang>/print.html` 不改写 iframe 的 `src` 与 video 的 `poster`；媒体块把相对本书的目标写在 `data-tr-src` / `data-tr-poster`，`site.publish_html` 据此修正。书库首页、书籍落地页、独立可视化、视频索引和幻灯片索引通过 localStorage 的 `tr-lang` 记住语言偏好。书库和书籍主页优先使用路径指定的语言，其次读取旧链接中的 `?lang=`，跳转时保留其他查询参数及锚点。双语媒体界面从 `?lang=` 读取指定语言。书籍正文由版本路径确定语言，双语书的正文会保存当前版本的语言，返回书籍首页的链接也会携带该语言。嵌入正文的可视化使用正文传入的语言，静帧捕获使用构建参数。
 
 ## 7. Python 组件接口
 
@@ -400,13 +424,13 @@ def generate(out_dir) -> Path
 | Python | ≥ 3.11 | 系统 / `actions/setup-python` |
 | Pandoc | 3.9（`pypandoc_binary==1.17`） | `requirements.txt` |
 | Typst | `typst==0.15.2`（Python 模块） | `requirements.txt` |
-| pikepdf / QPDF | `pikepdf==10.0.2` | `requirements.txt`；PDF 导出测试的结构与内容独立校验 |
-| epubcheck | 5.3.0（Python 包内含 jar，需 Java） | `requirements.txt` |
+| pikepdf / QPDF | `pikepdf==10.18.3` | `requirements.txt`；PDF 导出测试的结构与内容独立校验 |
+| epubcheck | 5.4.0（Python 包内含 jar，需 Java） | `requirements.txt` |
 | mdBook | 0.5.4 | CI 用 `taiki-e/install-action`；本地 `cargo install mdbook --version 0.5.4 --locked` |
 | Node | ≥ 22.12 | `package.json` |
-| KaTeX | 0.18.10 | `package.json` |
-| Slidev | 53.0.0 | `package.json` |
-| Playwright | `playwright-chromium@1.56.1` | `package.json`；本地可用 `PW_CHROMIUM_PATH` 指向已有 Chromium |
+| KaTeX | 0.19.1 | `package.json` |
+| Slidev | 53.2.1 | `package.json` |
+| Playwright | `playwright-chromium@1.65.1` | `package.json`；本地可用 `PW_CHROMIUM_PATH` 指向已有 Chromium |
 
 字体：网页用 Google Fonts（Chakra Petch、JetBrains Mono、Noto Sans SC，以及英文等非中日韩文字用的 Source Sans 3：令牌 `font.body-latin`。Noto Sans SC 把弯引号与撇号画成全角，中文需要这样，英文里却与词隔开，所以 mdBook、站点、视频页与可视化在语言不是中日韩时把 `--tr-font-body` 换成它；PDF 的英文正文本来用拉丁字体，EPUB 正文用阅读器的字体）；PDF 用系统字体加 `tools/fetch-fonts.sh` 拉取的 TTF（`.cache/fonts/`）；幻灯片与视频用 `@fontsource` 自托管。
 
@@ -418,4 +442,4 @@ TeX 词法分析器读取字面量命令，处理成对嵌套的必选、可选�
 
 纸面可视化静态图位于 `viz/<id>/fig-<card>.<lang>.paper.png`；`slides snapshots` 复用现有服务器、停帧、实验卡、字体与浏览器接口，在绘制前应用纸面配色。未知可视化或实验卡、缺失静态图都会使检查失败。`BookFigure` 先比较规范 SVG 与绘图脚本的输出，再通过 `figure.materialize(...,"paper",ground=True)` 和固定版本的 Typst 生成 PDF 图件，继续以现有绘图脚本为唯一图源。
 
-构建暂存目录为 `build/stage/<slug>/beamer/<deck>/<lang>/`。Tectonic 0.16.9 使用固定名称的听众版与备注版入口、固定的 v33 资源包、`SOURCE_DATE_EPOCH` 与确定性模式编译，不启用 shell escape。输出为 `build/slides/<slug>/<deck>-<lang>.pdf` 与 `…-notes.pdf`。现有的逐书幻灯片缓存涵盖学术稿源码、书模型、静态图、图件、令牌、代码、引擎、资源包、时间基准及外部主题和图片内容。构建清单为这些演示稿记录 `kind="academic"` 和 `notes_pdf`；站点复制两种 PDF 及各语言入口页，`manifest.json` 增加 `slides-notes-pdf` 条目，书籍 Release 也收集备注版 PDF。两种 PDF 来自同一份源码，正文总帧数不计附录。账本每帧最多列出十二条不同的引用结果，解析器按相同规则计数。配置还可声明机构、合作者和日期；两种主题都默认隐藏导航按钮，按需启用。纸面静态图按 4 倍像素比截取（3200 × 1800）；共享画布运行时允许这种带标签的印刷静态图使用 4 倍像素比，交互模式仍上限为 2 倍。
+构建暂存目录为 `build/stage/<slug>/beamer/<deck>/<lang>/`。Tectonic 0.17.0 使用固定名称的听众版与备注版入口、固定的 v33 资源包、`SOURCE_DATE_EPOCH` 与确定性模式编译，不启用 shell escape。输出为 `build/slides/<slug>/<deck>-<lang>.pdf` 与 `…-notes.pdf`。现有的逐书幻灯片缓存涵盖学术稿源码、书模型、静态图、图件、令牌、代码、引擎、资源包、时间基准及外部主题和图片内容。构建清单为这些演示稿记录 `kind="academic"` 和 `notes_pdf`；站点复制两种 PDF 及各语言入口页，`manifest.json` 增加 `slides-notes-pdf` 条目，书籍 Release 也收集备注版 PDF。两种 PDF 来自同一份源码，正文总帧数不计附录。账本每帧最多列出十二条不同的引用结果，解析器按相同规则计数。配置还可声明机构、合作者和日期；两种主题都默认隐藏导航按钮，按需启用。纸面静态图按 4 倍像素比截取（3200 × 1800）；共享画布运行时允许这种带标签的印刷静态图使用 4 倍像素比，交互模式仍上限为 2 倍。

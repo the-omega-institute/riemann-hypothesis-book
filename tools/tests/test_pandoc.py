@@ -663,6 +663,20 @@ Real [B](b.md).
 class LuaFilterTest(unittest.TestCase):
     META = {"tr-punct-open": " (", "tr-punct-close": ")", "tr-lean-label": "Lean", "tr-badge-lean-title": "verified"}
 
+    def test_legacy_roman_label_in_body_and_environment_title(self):
+        source = ENV_MD.replace("Bound on $c$", r"$\overline{\rm MS}$")
+        source += "\n" + r"$J_{\rm c}+\overline{\rm MS}$" + "\n"
+        expected = source.replace(r"{\rm MS}", r"{\mathrm{MS}}").replace(r"{\rm c}", r"{\mathrm{c}}")
+        self.assertEqual(run_filters(source, "typst", self.META),
+                         run_filters(expected, "typst", self.META))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "roman.md").write_text(source, encoding="utf-8")
+            args = ["roman.md", "--from", tp.READER, "--to", "html5", "--mathml", *tp._filters()]
+            out = tp.run_pandoc(args, cwd=path)
+            self.assertIn('<mi mathvariant="normal">c</mi>', out)
+            self.assertGreaterEqual(out.count('<mi mathvariant="normal">M</mi>'), 2)
+
     def test_utf8_titles_do_not_depend_on_locale_whitespace(self):
         # These final UTF-8 bytes include A0, which some locales classify as whitespace.
         source = ('# 旋量自折叠 {.tr-chapter}\n\n'
@@ -714,6 +728,14 @@ class LuaFilterTest(unittest.TestCase):
         self.assertIn('class="tr-badge tr-badge-open"', out)
         self.assertIn('<span class="tr-dangling">nothing</span>', out)
         self.assertIn('<a href="#thm-x">the theorem</a>', out)
+
+    def test_axiom_free_badge_style(self):
+        source = ENV_MD.replace('tr-status="lean"', 'tr-status="lean" tr-axiom-free="1"')
+        epub = run_filters(source, "html5", self.META)
+        self.assertIn('class="tr-env tr-theorem tr-status-lean tr-axiom-free"', epub)
+        self.assertIn('href="https://example.org/X.lean#L3" class="tr-badge tr-badge-lean"', epub)
+        typst = run_filters(source, "typst", self.META)
+        self.assertIn('id: "thm-x", axiom-free: true', typst)
 
     def test_generic_fallback(self):
         out = run_filters(ENV_MD, "markdown", self.META)

@@ -17,9 +17,13 @@
 
 所有构建命令都接受 `--book <slug>`（可重复）与 `--lang <code>`（可重复）。所选的书都没有 `--lang` 指定的语言版本时，构建报错退出（退出码 2），不会静默跳过。
 
+在 `site.toml` 的 `[site]` 下设置 `nyx_assistant = true`，书库首页、书籍主页和 HTML 章节会显示 Nyx 助手。读者先选“仅文字聊天”或“文字＋语音通话”，再用自己的 NyxID 授权。选择语音时会同时预选 OpenAI，授权可用后才显示通话入口。面板的“设置”可查看授权或调整语音偏好。手动启用语音时，浏览器请求默认麦克风，检查完成后释放音轨。挂件跟随页面配色，浏览器校验固定版本脚本的完整性。设为 `false` 或省略该项即可关闭。
+
+读者可以点“讲解本页”或“带我导读”填入问题，也可以选中正文再提问。语音导读能把读者带到对应段落；读者主动共享标签页后，助手还能查看跳转后的画面。书库在 `theme/mdbook/nyx-reader.js` 启用 SDK 的 `data-page-guide`，由 SDK 读取选区、分页列出或读取段落、定位原文并跟随读者滚动。书库通过 `data-nyx-guide-target` 将定理卡加入导读，在 `nyx-ready` 中注册 `read_evidence`，返回本书的证据状态、公式及来源。[Nyx Assistant SDK](https://github.com/ChronoAIProject/nyx-assistant-sdk)
+
 EPUB 保留原生 MathML。超宽公式与表格在各自容器内横向滚动，保留完整内容和阅读字号；页面本身应随阅读栏宽度重排。EPUBCheck 验证结构，不能代替已知版面问题处的阅读检查；浏览器原生 MathML 的检查也不等于 Apple Books 实测认证。
 
-视频与其他产物一样随站点构建：站点在 `_site/<slug>/films/<name>/<文件>` 同源托管视频（Content-Type 与按字节范围请求都正确，iOS Safari 需要这两点；Release 附件的地址在那里不能播放），不再为单个视频发 Release；视频计入 GitHub Pages 站点 1 GB 的上限。只构建、托管 `film.json` 的 `outputs` 所列的文件：默认只有 720p 旁白版与封面，50 秒的示例视频共约 6.5 MB（视频 6.1 MB、封面 0.5 MB，另有提交的海报 0.16 MB），约合每分钟 8 MB；同时列出 1080p 旁白版、1080p 与 720p 纯配乐时约 70 MB（每分钟约 84 MB）。渲染视频需要视频工具链（`bash theme/film/setup.sh` 与系统的 ffmpeg）。环境变量 `TBOOK_FILMS` 决定缓存未命中时怎么办：`auto`（默认）有工具链就渲染，没有则警告，站点不含该视频；`require` 无法渲染即构建失败；`skip` 从不渲染。三种情况下缓存命中的视频都照常恢复。
+默认情况下，视频与其他产物一样随站点构建：站点在 `_site/<slug>/films/<name>/<文件>` 同源托管视频（Content-Type 与按字节范围请求都正确，iOS Safari 需要这两点；Release 附件的地址在那里不能播放），不再为单个视频发 Release；视频计入 GitHub Pages 站点 1 GB 的上限。只构建、托管 `film.json` 的 `outputs` 所列的文件：默认只有 720p 旁白版与封面，50 秒的示例视频共约 6.5 MB（视频 6.1 MB、封面 0.5 MB，另有提交的海报 0.16 MB），约合每分钟 8 MB；同时列出 1080p 旁白版、1080p 与 720p 纯配乐时约 70 MB（每分钟约 84 MB）。渲染视频需要视频工具链（`bash theme/film/setup.sh` 与系统的 ffmpeg）。环境变量 `TBOOK_FILMS` 决定缓存未命中时怎么办：`auto`（默认）有工具链就渲染，没有则警告，站点不含该视频；`require` 无法渲染即构建失败；`skip` 从不渲染。三种情况下缓存命中的视频都照常恢复。
 
 学术预印本的官方技术要求与项目版式选择见 [PDF-TYPOGRAPHY.md](PDF-TYPOGRAPHY.md)。
 
@@ -27,7 +31,11 @@ EPUB 保留原生 MathML。超宽公式与表格在各自容器内横向滚动�
 
 `_site/` 是 GitHub Pages 的产物：书库首页（每本书一张卡片：封面、简介、在线阅读、下载）、每本书的落地页（目录、下载、验证摘要、可视化/视频/幻灯片）、mdBook 页面、下载文件与 `manifest.json`（机器可读清单：版本、文件、sha256、所钉的 trureturing 提交）。站内使用相对链接，站点可以挂在 `/<repo>/` 之下。
 
-在 `site.toml` 的 `[site]` 中设置 `pdf_release_only = true`，常规 CI 和 Pages 构建便会跳过书籍及演示文稿 PDF 导出。Pages 的下载链接直接指向已发布的 GitHub Release 附件（含公开预发布）。书籍按当前 `book.toml` 版本匹配文件名，演示文稿采用最近发布的同名附件。没有对应附件时隐藏该下载链接。Pages 会在已通过 CI 的主干上按发布节奏刷新下载链接。组装站点时需要可访问仓库的 GitHub CLI（`gh`）。本地仍可显式执行 `./tbook build pdf`，或用 `TBOOK_BUILD_RELEASE=1 ./tbook build slides` 导出演示文稿 PDF。
+在 `site.toml` 的 `[site]` 中设置 `pdf_release_only = true`，常规 CI 和 Pages 构建便会跳过书籍及演示文稿 PDF 导出。Pages 的下载链接直接指向已发布的 GitHub Release 附件（含公开预发布）。书籍按当前 `book.toml` 版本匹配文件名，演示文稿采用最近发布的同名附件。没有对应附件时隐藏该下载链接。Pages 每小时检查已发布附件并刷新主干站点的下载链接。组装站点时需要可访问仓库的 GitHub CLI（`gh`）。本地仍可显式执行 `./tbook build pdf`，或用 `TBOOK_BUILD_RELEASE=1 ./tbook build slides` 导出演示文稿 PDF。
+
+在 `[site]` 中设置 `epub_release_only = true` 后，常规 CI 与 Pages 跳过 EPUB 导出，Release 构建按输入复用缓存并为启用 EPUB 的书籍附上各语言版本。Pages 按当前 `book.toml` 版本和语言查找最新的同名版本发行附件，包含公开的版本预发布。缺少对应附件时隐藏该下载链接。每日预览的 EPUB 从对应的 GitHub Release 下载。Pages 每小时检查附件变动。本地可运行 `./tbook build epub` 显式导出，或设置 `TBOOK_BUILD_RELEASE=1` 让 `./tbook build all` 包含 EPUB。
+
+在 `[site]` 中设置 `film_release_only = true` 后，常规 CI 与 Pages 按影片合成旁白和配乐，写入 `build/film-players/<slug>/<name>/`。网页从本站加载 MP3、字体、镜头与所需的三维模型。Media Chrome 提供播放、拖动、音量、倍速和全屏，Canvas 根据音轨时间绘制画面和字幕。日常构建跳过逐帧编码。发书籍或整站 Release（含每日预览）时，工作流把所选书籍的 `film.json` 中列出的每个 MP4 作为独立附件上传。Release 的 `films` 任务按片长均衡分成至多十个并行分片渲染这些 MP4（`tools/ci/films.py --release`），每部影片先从最近发布的 Release 恢复，没有改动的影片不再重渲；构建任务合并各分片后收集附件，再导出构建缓存，缓存中包含 MP4 单元，供下一次发版恢复。影片页按片名和版本规格链接最近一次已发布的相应附件，首次发布前仍可在线播放。关闭此项可恢复同源 MP4 模式。外部影片引用沿用其来源链接。
 
 本地预览：`./tbook serve`（默认端口 8765，自动挂在 Pages 子路径下；支持按字节范围请求，Safari 也能播放视频；`TBOOK_SERVE_HOST=0.0.0.0` 允许其他设备访问，例如用 iPhone 查看）。
 
@@ -41,8 +49,8 @@ EPUB 按 Apple Books 的要求生成：EPUB 3、MathML 数学、PNG 封面、导
 
 | 工作流 | 触发 | 作用 |
 | --- | --- | --- |
-| `ci.yml` | PR、推送到 main、手动、被调用、每周 | 先由仅需标准库的 `tools/ci/plan.py` 生成计划，再启动选中的结构／Lean、theme、unit、manifest、静态媒体、模板兼容检查族，以及按书籍启用格式展开的导出、精确 suite、film 和 slide 集合；空集合不开 runner；同一导出格式合并所选书籍，复用一次安装。viz 最多 8 片。CI 与 Pages 的 film 最多 16 片，所选影片每部恰执行一次，选中 16 部以内时每部独占一片。稳定必需检查名仍为 **Check**，移到末尾用 `always()` 核对全部计划任务，失败、取消和意外跳过均不通过。调用者须授予 `contents: read`、`actions: read` 与 `pages: read` |
-| `pages.yml` | `main` 推送、CI 成功、每 5 分钟检查、手动 | 自动发布尝试间隔至少 20 分钟。每次从主干历史中选择比线上更新且已通过同提交 CI 的最新版本，从线上版本到该提交的净差异涉及出版输入时才组装，并在组装前再次核对。以最近成功部署为构建基准，`./tbook build all` 恢复未变单元、补建缺失单元、清理删除内容后部署。手动运行另做 `./tbook check`，可直接触发。Pages 未启用时只构建并提示。构建缓存见 §5 |
+| `ci.yml` | PR、手动、被调用、每周 | 先由仅需标准库的 `tools/ci/plan.py` 生成计划，再启动选中的结构／Lean、theme、unit、manifest、静态媒体、模板兼容检查族，以及按书籍启用格式展开的导出、精确 suite、film 和 slide 集合；空集合不开 runner；同一导出格式合并所选书籍，复用一次安装。viz 最多 8 片。CI 与 Pages 的 film 最多 16 片，所选影片每部恰执行一次，选中 16 部以内时每部独占一片。稳定必需检查名仍为 **Check**，移到末尾用 `always()` 核对全部计划任务，失败、取消和意外跳过均不通过。调用者须授予 `contents: read`、`actions: read` 与 `pages: read` |
+| `pages.yml` | `main` 推送、手动、定时刷新 | 每次推送直接进入独占发布队列，当前发布完成后立即处理最新的待发提交。按线上版本到该提交的累计差异选择出版输入，执行 `./tbook check`、组装整站并部署。每个滚动小时最多启动十次出版。缓存见 §5 |
 | `release.yml` | tag `<slug>-v<version>`（单本，须等于 `book.toml` 的 version）或 `v*`（全部书，仅下游书库，如 `v2026.11.08`、`v3.0.0`）或启用后的每日预览（§6.6） | 构建整个站点（含视频），创建 GitHub Release，附所选书的 PDF、EPUB 与幻灯片 PDF（`<slug>-<deck>-<lang>.pdf`），以及全站的构建缓存（`cache-*.tar` 与 `build-cache.json`，§5）；Release 先建为草稿，附件全部上传后才发布，已发布的 Release 不再改动附件；tag 发版中，只有语义化版本的预发布（`book.toml` 的 `1.0.0-rc.1`，或 tag `v3.0.0-rc.1`）标为 pre-release；以日期开头的版本（`YYYY.MM.DD`、`YYYY-MM-DD` 或 `YYYYMMDD`，月、日补零）无论后面跟什么都是正式发布，如同一天的第二次发布 `v2026.11.08-2`；以 `film-` 开头、不指向任何书的 tag（旧的逐片视频 tag）只给出提示并跳过，不发布任何东西，可以删除；`site.toml` 的 `[books] hide` 隐藏的书不发布：`v*` 不含它们，指向它们的 `<slug>-v*` 失败并说明原因 |
 | `lean-verify.yml` | 每周、手动、可被 Release 调用 | Lake 工程深度验证被引用定理的公理闭包 |
 | `trureturing-bump.yml` | 每周、手动 | 把所钉的 trureturing 提交升级到最新并开 PR；标题前缀 `[refused]`（目标提交不在 `site.toml` 的分支上或无法核实）、`[unresolved]`（有引用无法解析）、`[pin failed]`、`[check fails]`、`[review statements]` 提示需要处理的情况；前三种 PR 不改锁文件，与 `[check fails]` 一样以草稿开出 |
@@ -51,7 +59,7 @@ EPUB 按 Apple Books 的要求生成：EPUB 3、MathML 数学、PNG 封面、导
 
 `ci.yml` 的选择检查从 JSON 文件读取完整计划；CI 与 Pages 的汇总从另一份 JSON 文件读取完整 `needs`，并直接使用其中的 `plan.outputs.plan`，没有第二份计划副本。工作流用带引号的 here-document 接收 `toJSON` 编码的数据，由运行器先写脚本再落盘；计划和汇总载荷不进入进程参数或环境变量，字符串中的换行与 shell 语法不会被执行。矩阵、检查条件、精确浏览器报告核对与覆盖来源保持原有契约；缺少计划、作业结果或执行报告仍使汇总失败。
 
-**仅修改书稿也运行 CI。** `books/<slug>/<lang>/*.md`（含子目录与 `SUMMARY.md`）属于出版输入，选择所属书的结构／多语言检查与启用的导出格式；没有浏览器套件读取该章，也不能省略这些工作。工程文档 `docs/` 与根目录说明的轻量规则不适用于书稿。推送普通工作分支尚未开 PR 时不会自动运行 CI；创建 PR、更新 PR 提交或合入 `main` 才会触发，编辑 PR 标题／正文只重跑命名检查。排查时先在 Actions 中按工作流和提交 SHA 找运行，再看 **Plan affected work** 的 `coverage.normal.paths` 与 `tasks`：没有运行、任务按计划跳过、排队和旧提交的 Pages 被跳过是不同情况；稳定的 **Check** 必须等所有已选任务成功。
+**仅修改书稿也运行 CI。** `books/<slug>/<lang>/*.md`（含子目录与 `SUMMARY.md`）属于出版输入，选择所属书的结构／多语言检查与启用的导出格式；没有浏览器套件读取该章，也不能省略这些工作。工程文档 `docs/` 与根目录说明的轻量规则不适用于书稿。推送普通工作分支尚未开 PR 时不会自动运行 CI；创建或更新 PR 时触发 CI，合入 `main` 时触发 Pages，编辑 PR 标题／正文只重跑命名检查。排查时先在 Actions 中按工作流和提交 SHA 找运行，再看 **Plan affected work** 的 `coverage.normal.paths` 与 `tasks`：没有运行、任务按计划跳过、排队和旧提交的 Pages 被跳过是不同情况；稳定的 **Check** 必须等所有已选任务成功。
 
 检查与构建作业（`ci.yml`、`pages.yml`、`release.yml` 的构建、`trureturing-bump.yml`）通过组合动作 `.github/actions/setup` 安装工具链（Python 3.12 + requirements、Node 22 + `npm ci`、按需安装 Chromium、mdBook 0.5.4、CJK 字体；`films: 'true'` 且有（未隐藏的）书带视频时另装 ffmpeg 与备用字体，运行 `theme/film/setup.sh` 安装 `theme/film/requirements.txt` 并下载 Kokoro 模型到 `.cache/film/models`）。
 
@@ -81,7 +89,9 @@ PR 的影片范围来自本次文件差异与影片渲染器的输入。主干 p
 
 **本地与 CI 共用测试选择。** `./tbook test --list` 显示从 `origin/main` 分支点到工作区的改动及选择，包含提交、暂存、未暂存与未跟踪文件；`--base <ref>` 更换基准。选择规则相同，本地是否执行按改动的性质决定：只改章节正文文字（含定理环境属性、交叉引用及随之的钉版锁文件）时，本地只运行受影响书籍的 `./tbook check`，所选浏览器套件、影片、幻灯片与导出检查留给 PR 的 CI；改动触及媒体引用块、媒体源文件、工具、主题或工作流时，本地照常运行所选测试。`./tbook test` 只运行所选单元测试类、浏览器回归与可视化父套件；空集合直接结束。`--slow` 仅作用于所选可视化，`--full` 明确请求全量。Python 测试沿新旧静态导入闭包选择，动态载入与非 Python 资源在 `tools/ci/testing.py` 的 `EXTRA` 中登记；昂贵浏览器类在 `BROWSER` 中声明实际输入，测试夹具变动同样传播。新增自定义读取须同步这些声明，不假定静态导入能发现任意文件读取。CI 用计划中的同一清单执行，只有选中浏览器类才安装 Chromium；被选中的必需浏览器测试发生跳过也算失败。
 
-**额外测试依赖。** 书库可维护自有 `books/<slug>/viz/tests/dependencies.json`，登记每个 suite 在常规对象目录和静态 import 之外读取的文件。路径从仓库根起算，可用 glob；不能用绝对路径或 `..`。声明不存在的 suite、错误 schema 或损坏 JSON 会使计划失败，不能静默跳过。`@citations` 使用正式出版块解析器，将正文依赖缩小到引用该 suite 对应可视化的章节，并保留 SUMMARY 输入；旧、新两端取并集，移动或删除引用仍会选中原读者。章中文字的直接读取必须另列精确路径；依赖清单本身只影响未来选择，修改它不单独重跑页面。没有适用声明的 suite 仍保守扩大到所属书。以下为通用示例，不要求模板修改书籍内容：
+CI 在计划选中下游作业时解析一次分支锁。分片按计划输出的工件 ID 从同一次运行下载快照并核对提交号。局部重跑使用原计划工件，整轮重跑重新解析。固定提交锁从检出的源码读取。
+
+**额外测试依赖。** 书库可维护自有 `books/<slug>/viz/tests/dependencies.json`，登记每个 suite 在常规对象目录和静态 import 之外读取的文件。路径从仓库根起算，可用 glob；不能用绝对路径或 `..`。声明不存在的 suite、错误 schema 或损坏 JSON 会使计划失败，不能静默跳过。`@citations` 使用正式出版块解析器，将正文依赖缩小到引用该 suite 对应可视化的章节。目录变动按各版本中实际引用该可视化的章节序列选择，直接读取目录的 suite 另列文件或 glob；旧、新两端取并集，移动或删除引用仍会选中原读者。章中文字的直接读取必须另列精确路径；依赖清单本身只影响未来选择，修改它不单独重跑页面。没有适用声明的 suite 仍保守扩大到所属书。以下为通用示例，不要求模板修改书籍内容：
 
 ```json
 {
@@ -130,7 +140,9 @@ CI 精确项为 `books/<slug>/viz/tests/<id>.test.mjs#<part>`，未分部仍为�
 
 **慢帧复查（`viz-slow`）。** `--slow` 令 `VIZ_SLOW_FRAMES=1000`，用于发现固定等待时间造成的偶发失败。每周三的本工作流定时入口只选择 slow profile；手动运行由默认关闭的 `slow_frames` 控制，调用者也可明确传入。slow 使用独立成功基准：相同输入、运行时与检查定义已经覆盖时不开 runner；首次或基准失效按实际 Git 差异选择，无法比较时明确失败；不因覆盖工件缺失而全量慢帧复测。共享运行时、测试工具或 suite 改动后的本地复查仍见 [book-viz](../skills/book-viz/SKILL.md)。
 
-开发分支在 PR 上运行选择后的 CI，不再因分支 push 重复运行；尚未开 PR 时可手动运行。同一 PR 的更新提交会取代先前 CI，每次主干推送按提交各自排队并可并行执行，保留各推送范围的验证。Pages 串行保存缓存并部署。默认分支名称若不是 main，需同步调整两个工作流的 push 分支过滤。分支保护要求稳定的 **Check** 与 **PR conventions**，后者校验标题和源分支，启用步骤见 [贡献与协作规范](../CONTRIBUTING.md)；媒体分片数量现在动态变化；若曾将单个矩阵检查设为必需检查，维护者须改为 Check。
+开发分支在 PR 上运行选择后的 CI。同一 PR 的新提交取代先前的检查。主干推送直接进入 Pages，整个工作流共用 `pages` 并发组。运行中到达的推送合并为一个待发版本，其中包含自线上版本以来的所有出版改动。默认分支采用其他名称时，请调整 `pages.yml` 的 push 分支过滤。分支保护要求稳定的 **Check** 与 **PR conventions**，见[贡献与协作规范](../CONTRIBUTING.md)。
+
+推送、手动运行和定时刷新共用滚动 60 分钟的十次启动额度。工作流在 `tbook-pages-build` 环境记录启动时间，失败的出版也占一格。额度用尽时，当前工作流等到最早一格到期后继续。每小时检查 Release 下载链接，每日 05:17 UTC 检查上游冻结声明。无出版变化的自动检查直接结束。Pages 未启用时，首次构建仍提供站点工件。
 
 ## 5. 构建缓存
 
@@ -213,22 +225,24 @@ tag（标签）是给某一个提交起的固定名字。分支（如 `main`）�
 - tag 打错了（名字或提交不对）而 Release 还没发布时，删掉重打：`git push origin :refs/tags/<tag>` 删除远端 tag，`git tag -d <tag>` 删除本地 tag，并在 Releases 页删除留下的草稿。已发布的版本不要复用 tag，发一个新的补丁版本。
 - 推送 tag 需要对仓库有写权限；只能推送分支的环境（例如受限的自动化会话）推不了 tag，由有权限的人推送。
 
-### 6.6 每日 dev 预览
+### 6.6 每日预览
 
 在书库默认分支的 `site.toml` 中启用。
 
 ```toml
 [release]
-daily_dev_preview = true
+preview_branch = "main"
 ```
 
-GitHub Actions 每天 03:17 UTC 检查本书库的 `dev` 分支。默认关闭。启用后，如果 `dev` 上有尚未预览的提交，当天最多发布一次，tag 为 `preview-dev-<完整提交 SHA>`。从包含此工作流的默认分支建立 `dev`，并通过书库的开发流程更新它。当日已发布、提交已有预览或分支尚未建立时，工作流会跳过构建。
+GitHub Actions 每天 03:17 UTC 检查指定分支。该分支须包含支持此设置的 Release 工作流。`preview_branch` 优先于旧的 `daily_dev_preview = true` 设置，后者仍选择 `dev`。未配置预览分支和旧开关时默认关闭，显式设为 `preview_branch = ""` 也会关闭。
 
-在 Actions 的 **Release** 页面可从默认分支手动触发同一流程。构建使用触发时 `dev` 的确切提交，按 §6.3 检查并生成所有可见书籍的 PDF、EPUB、幻灯片 PDF 与构建缓存。附件齐全后发布为 GitHub pre-release。读者在对应的 Releases 页面下载预览。官网的 PDF 下载页从版本发行附件生成链接。
+每个 UTC 日最多发布一次，每个提交最多预览一次。tag 为 `preview-<完整提交 SHA>`，`dev` 分支继续使用 `preview-dev-<完整提交 SHA>`。当日已发布、提交已有预览或分支尚未建立时，工作流会跳过构建。
+
+在 Actions 的 **Release** 页面可从默认分支手动触发同一流程。构建使用启动时预览分支的确切提交，按 §6.3 检查并生成所有可见书籍的 PDF、EPUB、幻灯片 PDF 与构建缓存。附件齐全后发布为 GitHub pre-release。读者在对应的 Releases 页面下载预览。启用相应的 Release 发布选项后，官网的 PDF 和 EPUB 下载链接来自版本发行附件。
 
 ## 7. 学术报告 PDF
 
-`./tbook build slides --book <slug>` 同时构建 Slidev 与学术演示稿。后者用固定 **Tectonic 0.16.9** 与 `default_bundle_v33.tar`，输出 `build/slides/<slug>/<deck>-<lang>.pdf`（听众版，隐藏备注）和 `<deck>-<lang>-notes.pdf`（报告页与演讲备注）。站点在 `<slug>/slides/<deck>/` 下发布两个下载文件与按语言的 PDF 入口页；幻灯片索引、书的落地页与章节卡片包含两种链接，书库 Release 附上两种 PDF。`TBOOK_SLIDES_NO_PDF`/`NO_CHECK` 仍只控制 Slidev 的浏览器导出。
+`./tbook build slides --book <slug>` 同时构建 Slidev 与学术演示稿。后者用固定 **Tectonic 0.17.0** 与 `default_bundle_v33.tar`，输出 `build/slides/<slug>/<deck>-<lang>.pdf`（听众版，隐藏备注）和 `<deck>-<lang>-notes.pdf`（报告页与演讲备注）。站点在 `<slug>/slides/<deck>/` 下发布两个下载文件与按语言的 PDF 入口页；幻灯片索引、书的落地页与章节卡片包含两种链接，书库 Release 附上两种 PDF。`TBOOK_SLIDES_NO_PDF`/`NO_CHECK` 仍只控制 Slidev 的浏览器导出。
 
 引擎由 `./tbook doctor` 核对精确版本，Linux 安装脚本 `tools/install-tectonic.sh DESTINATION` 校验发布包 SHA-256；容器预装引擎与需要的 TeX 资源，普通托管运行器只在包含学术稿配置的媒体/浏览器作业中安装到本地缓存目录。默认运行器与现有必需检查保持不变。引擎、资源包、固定时间基准、书的章节/图件/可视化、主题与自有主题文件均进入幻灯片缓存键。构建的可复现设置和冷启动联网要求见 [Beamer 说明](../theme/beamer/README.md)。本地可以用 `TECTONIC` 指向已有的同版本引擎。
 

@@ -175,6 +175,29 @@ class TrustedCacheTest(unittest.TestCase):
         self.assertEqual(calls.count("repos/owner/books/actions/runs/20"), 1)
         self.assertFalse(any("/runs?" in call for call in calls), "unrelated run volume cannot hide films")
 
+    def test_large_film_inventory_batches_runs_and_checks_older_producers(self):
+        self.artifact["name"] = "tbook-film-store"
+        self.run["updated_at"] = "2026-11-17T03:00:00Z"
+        recent = [dict(self.run, id=i, updated_at="2026-11-17T02:00:00Z") for i in range(100, 120)]
+        wrong_branch = dict(self.artifact, id=90, workflow_run={"id": 90, "head_branch": "feature"})
+        calls = []
+
+        def api(endpoint):
+            calls.append(endpoint)
+            if "/actions/artifacts?" in endpoint:
+                artifacts = [dict(self.artifact, id=run["id"], workflow_run={"id": run["id"]})
+                             for run in recent]
+                older = dict(self.artifact, workflow_run={"id": 17})
+                return {"total_count": 22, "artifacts": [*artifacts, wrong_branch, older]}
+            if "/workflows/" in endpoint and "/runs?" in endpoint:
+                return {"workflow_runs": recent if "/pages.yml/" in endpoint else []}
+            return self.api(endpoint)
+
+        self.assertEqual(trusted_cache.find("owner/books", "main", api,
+                                           artifact_name="tbook-film-store"), (17, 42))
+        self.assertEqual([call for call in calls if "/actions/runs/" in call],
+                         ["repos/owner/books/actions/runs/17"])
+
     def test_named_film_artifacts_keep_all_producer_and_expiry_checks(self):
         self.artifact["name"] = "tbook-film-store"
         for changes in ({"event": "pull_request"}, {"head_branch": "feature"},
@@ -428,12 +451,15 @@ class AffectedPlanTest(unittest.TestCase):
         metadata = head.read("template.toml").replace(
             'paths=["tools/"]',
             'paths=["tools/", "CONTRIBUTING.md", ".github/ISSUE_TEMPLATE/", '
-            '".github/pull_request_template.md"]\nexclude=[".github/ISSUE_TEMPLATE/local-"]')
+            '".chrono-harness/setup.sh", ".config/mise/conf.d/chrono-harness.toml", '
+            '".github/roadmap.cjs", ".github/pull_request_template.md"]\nexclude=[".github/ISSUE_TEMPLATE/local-"]')
         self.write("template.toml", metadata)
         new = planner.Tree(self.root, self.commit())
         for current, previous in ((new, old), (old, new), (new, head), (head, new)):
             with self.subTest(current=current.sha, previous=previous.sha):
-                result = planner.impact(current, previous, ["template.toml"], template=True)
+                paths = ["template.toml", ".chrono-harness/setup.sh", ".config/mise/conf.d/chrono-harness.toml",
+                         ".github/roadmap.cjs", ".github/workflows/check.yml", ".github/dependabot.yml"]
+                result = planner.impact(current, previous, paths, template=True)
                 for key in ("suites", "films", "slides", "exports", "books", "browser_tests"):
                     self.assertEqual(result[key], [], key)
                 self.assertTrue(result["checks"]["manifest"])
@@ -603,6 +629,30 @@ class AffectedPlanTest(unittest.TestCase):
                                       get_baseline=lambda *args: {"sha": self.base} if baseline else None)
                 self.assert_markdown_publication(result, path)
                 self.assertFalse(result["publish"])
+
+    def test_epub_release_only_does_not_schedule_regular_epub_exports(self):
+        self.write("site.toml", '[site]\nlanguages=["zh","en"]\nepub_release_only=true\n')
+        self.commit()
+        result = self.impact()
+        self.assertTrue(result["site"])
+        self.assertEqual({(item["target"], item["variant"]) for item in result["exports"]},
+                         {("html", ""), ("pdf", "screen")})
+
+    def test_chapter_cap_inputs_select_structure_validation(self):
+        paths = {
+            "books/one/book.toml": '[book]\ntitle = "test"\nmax_chapters = 1\n[outputs]\npdf = ["screen"]\n',
+            "books/one/zh/SUMMARY.md": "# Summary\n\n- [Chapter](chapter.md)\n",
+        }
+        for path, content in paths.items():
+            with self.subTest(path=path):
+                self.base = self.git("rev-parse", "HEAD")
+                self.write(path, content)
+                self.commit()
+                result = self.make_plan()
+                self.assertEqual(result["coverage"]["normal"]["paths"], [path])
+                self.assertTrue(result["tasks"]["validate"])
+                self.assertTrue(result["selections"]["normal"]["checks"]["structure"])
+                self.assertEqual(result["selections"]["normal"]["books"], ["one"])
 
     def test_link_only_reader_keeps_static_evidence_check_without_unrelated_browser_work(self):
         import json
@@ -1256,11 +1306,11 @@ class AffectedPlanTest(unittest.TestCase):
         self.assertTrue(result["tasks"]["build"])
 
     def test_example_fixtures_select_unit_even_when_hidden(self):
-        self.write("books/example-demo/book.toml", '[book]\ntitle="fixture"\n')
+        self.write("books/example-monograph/book.toml", '[book]\ntitle="fixture"\n')
         self.write("site.toml", '[books]\nhide=["example-*"]\n')
         self.commit()
         tree = planner.Tree(self.root, "HEAD")
-        result = planner.impact(tree, tree, ["books/example-demo/book.toml"], template=True)
+        result = planner.impact(tree, tree, ["books/example-monograph/book.toml"], template=True)
         self.assertTrue(result["checks"]["unit"])
         self.assertTrue(result["checks"]["compat"])
         self.assertEqual(result["suites"], [])
@@ -1570,40 +1620,109 @@ class ExactRunnerTest(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
 
 
-class DeploymentCoverageTest(unittest.TestCase):
-    def test_book_markdown_is_not_filtered_out_of_pr_or_main_push_events(self):
-        import re
-        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
-        events = re.search(r"^on:\n(.*?)^permissions:", workflow.read_text(), re.M | re.S).group(1)
-        for name in ("pull_request", "push"):
-            block = re.search(rf"^  {name}:\n(.*?)(?=^  \w|\Z)", events, re.M | re.S).group(1)
-            self.assertNotRegex(block, r"(?m)^    (?:paths|paths-ignore):")
-            if name == "push":
-                self.assertIn("branches: [main]", block)
+class ReleaseFilmShardTest(unittest.TestCase):
+    """tools/ci/films.py --release --matrix: the release's MP4 shards, balanced by the films' durations."""
 
-    def test_pages_cadence_selects_only_own_successful_ci_or_schedule_events(self):
+    def setUp(self):
+        import importlib.util
+        script = Path(__file__).parents[1] / "ci/films.py"
+        spec = importlib.util.spec_from_file_location("ci_release_films", script)
+        self.films = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.films)
+
+    def test_duration_reads_film_json(self):
+        from types import SimpleNamespace as F
+        seconds = self.films.seconds
+        self.assertEqual(seconds(F(meta={"duration": "28:31"})), 1711)
+        self.assertEqual(seconds(F(meta={"duration": "1:02:03"})), 3723)
+        for meta in ({}, {"duration": ""}, {"duration": "soon"}, {"duration": "-1:00"}, {"duration": "0:00"}, None):
+            self.assertEqual(seconds(F(meta=meta)), self.films.DEFAULT_SECONDS, meta)
+
+    def test_longest_films_get_their_own_shards(self):
+        balanced = self.films.balanced
+        self.assertEqual(balanced({"long": 1711, "other": 1377, "a": 130, "b": 120, "c": 100}, 3),
+                         [["long"], ["other"], ["a", "b", "c"]])
+        shards = balanced({f"f{i:02}": 100 + i for i in range(20)}, 4)
+        self.assertEqual(sorted(n for s in shards for n in s), [f"f{i:02}" for i in range(20)])
+        loads = [sum(100 + int(n[1:]) for n in s) for s in shards]
+        self.assertLessEqual(max(loads) - min(loads), 19)
+
+    def test_matrix_has_no_more_shards_than_films(self):
+        from types import SimpleNamespace as F
+        items = {("b", "x"): F(meta={"duration": "2:00"}), ("a", "y"): F(meta={"duration": "9:00"})}
+        self.assertEqual(self.films.matrix(items, 10), {"include": [
+            {"shard": "1/2", "items": ["a/y"]}, {"shard": "2/2", "items": ["b/x"]}]})
+        self.assertEqual(self.films.matrix(items, 1), {"include": [{"shard": "1/1", "items": ["a/y", "b/x"]}]})
+        self.assertEqual(self.films.matrix({}, 10), {"include": []})
+
+    def test_release_workflow_merges_the_shards_before_the_assets_and_exports_after(self):
         import re
-        from test_verification import gha_if
-        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/pages.yml"
-        condition = " ".join(re.search(r"    name: Select a verified Pages update\n    if: >-\n(.*?)^    permissions:",
-                                       workflow.read_text(), re.M | re.S).group(1).split())
-        context = {"github.event.workflow_run.conclusion": "success",
-                   "github.event.workflow_run.event": "push",
-                   "github.event.workflow_run.head_repository.full_name": "owner/books",
-                   "github.event.schedule": "",
-                   "github.repository": "owner/books"}
-        self.assertTrue(gha_if(condition, event="workflow_run", ref="refs/heads/main", context=context))
-        for change in ({"github.event.workflow_run.conclusion": "cancelled"},
-                       {"github.event.workflow_run.conclusion": "failure"},
-                       {"github.event.workflow_run.event": "pull_request"},
-                       {"github.event.workflow_run.head_repository.full_name": "fork/books"}):
-            with self.subTest(change=change):
-                self.assertFalse(gha_if(condition, event="workflow_run", ref="refs/heads/main",
-                                        context={**context, **change}))
-        self.assertTrue(gha_if(condition, event="schedule", ref="refs/heads/main",
-                               context={name: "" for name in context}))
-        self.assertFalse(gha_if(condition, event="schedule", ref="refs/heads/main",
-                                context={**context, "github.event.schedule": "17 5 * * *"}))
+        from test_verification import workflow_jobs
+        path = Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"
+        text = path.read_text(encoding="utf-8")
+        jobs = workflow_jobs(path)
+        self.assertRegex(text, r"(?m)^  build:\n(?:    .*\n)*?    needs: \[plan, lean-verify, films\]$")
+        self.assertRegex(text, r"(?m)^  TBOOK_BUILD_RELEASE: '1'$", "the export lists the MP4 units")
+        shard = [s.get("run", "") for s in jobs["films"]]
+        self.assertTrue(any("tools/ci/films.py --release --selection-env CI_ITEMS" in r for r in shard))
+        names = [s.get("name", "") for s in jobs["build"]]
+        merge = names.index("Add the release videos to the build store")
+        assets = names.index("Collect assets and write the release notes")
+        export = names.index("Export the build cache")
+        self.assertLess(merge, names.index("Build everything"))
+        self.assertLess(assets, export, "the export carries the MP4 units the assets step restored")
+        self.assertTrue(re.search(r"films\.py --release --matrix", text), "the plan job shards the release videos")
+
+
+class DeploymentCoverageTest(unittest.TestCase):
+    def test_first_publication_selects_the_root_tree(self):
+        sha = "a" * 40
+        entries = b"100644 blob " + b"b" * 40 + b"\tstatic/cover.png\0"
+        commands = {("rev-parse", "--verify", "HEAD^{commit}"): sha.encode(),
+                    ("ls-tree", "-r", "-z", sha): entries}
+        with mock.patch.object(planner, "git", side_effect=lambda root, *args: commands[args]):
+            result = planner.plan(Path("."), event="push", payload={"before": "0" * 40},
+                                  repo="owner/books", branch="main", ref="refs/heads/main",
+                                  workflow="pages", pages_live_sha="", get_baseline=lambda *_: None)
+        self.assertTrue(result["site"])
+        coverage = result["coverage"]["pages"]
+        self.assertEqual(coverage["paths"], ["static/cover.png"])
+        self.assertIsNone(coverage["comparison"])
+        self.assertIsNone(coverage["inherited"])
+
+    def test_pages_coverage_reuses_the_scheduler_deployment(self):
+        sha = "a" * 40
+        run = dict(id=7, head_sha=sha, workflow_id=3, head_repository={"full_name": "owner/books"},
+                   head_branch="main", event="push", status="completed", conclusion="success")
+        artifact = dict(id=11, name="tbook-coverage-pages", expired=False)
+        record = dict(schema=planner.SCHEMA, selector_version=planner.VERSION, profile="pages", signature="sig",
+                      sha=sha, repository="owner/books", ref="refs/heads/main", run_id="7", run_attempt="1",
+                      deployed=True, deployment_sha=sha)
+        responses = {
+            "repos/owner/books/actions/workflows/pages.yml": dict(id=3, path=".github/workflows/pages.yml"),
+            "repos/owner/books/actions/workflows/pages.yml/runs?branch=main&status=success&per_page=100": {"workflow_runs": [run]},
+            "repos/owner/books/actions/runs/7/artifacts?per_page=100": {"artifacts": [artifact]},
+        }
+        with mock.patch.object(planner, "ancestor", return_value=True):
+            for observed, expected in ((sha, 11), ("b" * 40, None), ("", None)):
+                with self.subTest(observed=observed):
+                    get = mock.Mock(side_effect=responses.__getitem__)
+                    coverage = planner.trusted_baseline(
+                        Path("."), "owner/books", "main", "pages", "pages", "sig", sha,
+                        get=get, download=lambda *_: record, pages_live_sha=observed)
+                    self.assertEqual(coverage and coverage["artifact_id"], expected)
+                    self.assertEqual(get.call_count, 3 if observed else 0)
+
+    def test_main_push_queues_pages_and_prs_keep_ci(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        events = {name: (workflows / name).read_text().split("\non:\n")[1].split("\npermissions:")[0]
+                  for name in ("ci.yml", "pages.yml")}
+        self.assertIn("  pull_request:\n", events["ci.yml"])
+        self.assertNotIn("  push:\n", events["ci.yml"])
+        self.assertIn("  push:\n    branches: [main]", events["pages.yml"])
+        self.assertNotIn("workflow_run:", events["pages.yml"])
+        for block in events.values():
+            self.assertNotRegex(block, r"(?m)^    (?:paths|paths-ignore):")
 
     def test_only_superseded_pull_requests_cancel_running_ci(self):
         import re
